@@ -1,10 +1,10 @@
+
 name: Node.js Docker EC2 Deployment
 
 on:
   push:
     branches:
       - main
-
   workflow_dispatch:
 
 jobs:
@@ -13,7 +13,6 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-
       - name: Checkout Code
         uses: actions/checkout@v4
 
@@ -32,13 +31,13 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/node1:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/node1:${{ github.sha }}
 
+  # BRANCH 1
   deploy:
     needs: build-and-push
     runs-on: ubuntu-latest
 
     steps:
-
-      - name: Deploy on EC2
+      - name: Deploy Application 1
         uses: appleboy/ssh-action@v1.2.0
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -47,29 +46,23 @@ jobs:
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           envs: DOCKERHUB_USERNAME
-
           script: |
             sudo docker pull $DOCKERHUB_USERNAME/node1:latest
-
             sudo docker stop node1 || true
-
             sudo docker rm node1 || true
-
             sudo docker run -d \
               --name node1 \
               --restart always \
               -p 80:3000 \
               $DOCKERHUB_USERNAME/node1:latest
 
-            sudo docker ps
-
+  # BRANCH 2
   deploy2:
     needs: build-and-push
     runs-on: ubuntu-latest
 
     steps:
-
-      - name: Deploy on EC2
+      - name: Deploy Application 2
         uses: appleboy/ssh-action@v1.2.0
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -78,19 +71,6 @@ jobs:
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           envs: DOCKERHUB_USERNAME
-
           script: |
-            sudo docker pull $DOCKERHUB_USERNAME/node1:latest
-
-            sudo docker stop node1 || true
-
-            sudo docker rm node1 || true
-
-            sudo docker run -d \
-              --name node1 \
-              --restart always \
-              -p 80:3000 \
-              $DOCKERHUB_USERNAME/node1:latest
-
+            echo "Executing second deployment branch"
             sudo docker ps
-
