@@ -1,24 +1,19 @@
 {
-  "name": "node1",
+  "name": "codingwale-nodejs",
   "version": "1.0.0",
-  "description": "This is First Node js Project On jenkins",
+  "description": "Enterprise Node.js Docker EC2 CI/CD",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/aarushtechnologies/node1.git"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "bugs": {
-    "url": "https://github.com/aarushtechnologies/node1/issues"
-  },
-  "homepage": "https://github.com/aarushtechnologies/node1#readme",
   "dependencies": {
-    "express": "^5.2.1"
+    "express": "^5.1.0"
+  },
+  "devDependencies": {
+    "eslint": "^9.0.0",
+    "supertest": "^7.0.0"
   }
 }
