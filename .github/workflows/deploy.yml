@@ -1,76 +1,295 @@
 
-name: Node.js Docker EC2 Deployment
+# ==========================================================
+# PROJECT: Node.js Multi-Registry CI/CD
+# PLATFORM: GitHub Actions
+# REGISTRIES: Docker Hub | GHCR | AWS ECR
+# DEPLOYMENT: AWS EC2
+# ==========================================================
+
+name: Node.js Multi-Registry CI/CD
+
+# ----------------------------------------------------------
+# TRIGGER
+# ----------------------------------------------------------
 
 on:
   push:
     branches:
       - main
+
   workflow_dispatch:
+
+# ----------------------------------------------------------
+# PERMISSIONS
+# ----------------------------------------------------------
+
+permissions:
+  contents: read
+  packages: write
+
+# ----------------------------------------------------------
+# GLOBAL ENVIRONMENT VARIABLES
+# ----------------------------------------------------------
+
+env:
+  IMAGE_NAME: gitaction-node
+
+# ==========================================================
+# JOB 1: BUILD DOCKER IMAGE
+# ==========================================================
 
 jobs:
 
-  build-and-push:
+  build:
+    name: "01 - Build Docker Image"
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Code
+
+      # STEP 1: Get source code
+      - name: Checkout Source Code
         uses: actions/checkout@v4
 
+      # STEP 2: Build Docker image
+      - name: Build Docker Image
+        run: |
+          docker build \
+            -t $IMAGE_NAME:${{ github.sha }} .
+
+      # STEP 3: Save image into TAR file
+      - name: Save Docker Image
+        run: |
+          docker save \
+            $IMAGE_NAME:${{ github.sha }} \
+            -o image.tar
+
+      # STEP 4: Upload image as GitHub artifact
+      - name: Upload Docker Image Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-docker-image
+          path: image.tar
+          retention-days: 7
+
+
+  # ========================================================
+  # JOB 2: PUSH IMAGE TO DOCKER HUB
+  # ========================================================
+
+  push-dockerhub:
+    name: "02 - Push to Docker Hub"
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # Download image from Job 1
+      - name: Download Docker Image
+        uses: actions/download-artifact@v4
+        with:
+          name: node-docker-image
+
+      # Load saved Docker image
+      - name: Load Docker Image
+        run: docker load -i image.tar
+
+      # Login to Docker Hub
       - name: Login to Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and Push Docker Image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/node1:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/node1:${{ github.sha }}
+      # Push image to Docker Hub
+      - name: Push Image to Docker Hub
+        run: |
 
-  # BRANCH 1
+          docker tag $IMAGE_NAME:${{ github.sha }} \
+            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:${{ github.sha }}
+
+          docker tag $IMAGE_NAME:${{ github.sha }} \
+            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:latest
+
+          docker push \
+            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:${{ github.sha }}
+
+          docker push \
+            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:latest
+
+
+  # ========================================================
+  # JOB 3: PUSH IMAGE TO GITHUB CONTAINER REGISTRY
+  # ========================================================
+
+  push-ghcr:
+    name: "03 - Push to GitHub Container Registry"
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # Download image from Job 1
+      - name: Download Docker Image
+        uses: actions/download-artifact@v4
+        with:
+          name: node-docker-image
+
+      # Load saved Docker image
+      - name: Load Docker Image
+        run: docker load -i image.tar
+
+      # Login to GHCR
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Push image to GHCR
+      - name: Push Image to GHCR
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+
+          docker tag $IMAGE_NAME:$IMAGE_TAG \
+            ghcr.io/$OWNER/$IMAGE_NAME:$IMAGE_TAG
+
+          docker tag $IMAGE_NAME:$IMAGE_TAG \
+            ghcr.io/$OWNER/$IMAGE_NAME:latest
+
+          docker push ghcr.io/$OWNER/$IMAGE_NAME:$IMAGE_TAG
+
+          docker push ghcr.io/$OWNER/$IMAGE_NAME:latest
+
+
+  # ========================================================
+  # JOB 4: PUSH IMAGE TO AWS ELASTIC CONTAINER REGISTRY
+  # ========================================================
+
+  push-ecr:
+    name: "04 - Push to AWS ECR"
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # Download image from Job 1
+      - name: Download Docker Image
+        uses: actions/download-artifact@v4
+        with:
+          name: node-docker-image
+
+      # Load saved Docker image
+      - name: Load Docker Image
+        run: docker load -i image.tar
+
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # Login to Amazon ECR
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # Push image to ECR
+      - name: Push Image to AWS ECR
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+
+          docker tag $IMAGE_NAME:$IMAGE_TAG \
+            $ECR_REGISTRY/$IMAGE_NAME:$IMAGE_TAG
+
+          docker tag $IMAGE_NAME:$IMAGE_TAG \
+            $ECR_REGISTRY/$IMAGE_NAME:latest
+
+          docker push \
+            $ECR_REGISTRY/$IMAGE_NAME:$IMAGE_TAG
+
+          docker push \
+            $ECR_REGISTRY/$IMAGE_NAME:latest
+
+
+  # ========================================================
+  # JOB 5: DEPLOY APPLICATION ON AWS EC2
+  # ========================================================
+
   deploy:
-    needs: build-and-push
+    name: "05 - Deploy on AWS EC2"
+
+    # Wait for all three registry jobs
+    needs:
+      - push-dockerhub
+      - push-ghcr
+      - push-ecr
+
     runs-on: ubuntu-latest
 
     steps:
-      - name: Deploy Application 1
-        uses: appleboy/ssh-action@v1.2.0
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USERNAME }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          envs: DOCKERHUB_USERNAME
-          script: |
-            sudo docker pull $DOCKERHUB_USERNAME/node1:latest
-            sudo docker stop node1 || true
-            sudo docker rm node1 || true
-            sudo docker run -d \
-              --name node1 \
-              --restart always \
-              -p 80:3000 \
-              $DOCKERHUB_USERNAME/node1:latest
 
-  # BRANCH 2
-  deploy2:
-    needs: build-and-push
-    runs-on: ubuntu-latest
+      # Deploy application using SSH
+      - name: Deploy Application on EC2
 
-    steps:
-      - name: Deploy Application 2
-        uses: appleboy/ssh-action@v1.2.0
         env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USERNAME: ${{ secrets.EC2_USERNAME }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USERNAME }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          envs: DOCKERHUB_USERNAME
-          script: |
-            echo "Executing second deployment branch"
-            sudo docker ps
+          IMAGE_TAG: ${{ github.sha }}
+
+        run: |
+
+          # Create SSH directory
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          # Save private key
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          # Add EC2 host key
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+          # Connect to EC2 and deploy
+          ssh -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$EC2_USERNAME@$EC2_HOST" \
+            "DOCKERHUB_USERNAME='$DOCKERHUB_USERNAME' IMAGE_TAG='$IMAGE_TAG' bash -s" <<'REMOTE'
+
+          set -e
+
+          # Docker Hub image
+          IMAGE="$DOCKERHUB_USERNAME/gitaction-node:$IMAGE_TAG"
+
+          # Pull latest application image
+          sudo docker pull "$IMAGE"
+
+          # Stop old container
+          sudo docker stop node-app || true
+
+          # Remove old container
+          sudo docker rm node-app || true
+
+          # Start new container
+          sudo docker run -d \
+            --name node-app \
+            --restart unless-stopped \
+            -p 3000:3000 \
+            "$IMAGE"
+
+          # Remove unused Docker images
+          sudo docker image prune -f
+
+          # Display running containers
+          sudo docker ps
+
+          REMOTE
