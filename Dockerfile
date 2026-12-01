@@ -5,14 +5,12 @@ WORKDIR /app
 
 COPY package*.json ./
 
-RUN npm ci
+RUN npm install
 
 COPY . .
 
-# Run ESLint
 RUN npm run lint
 
-# Run Unit Tests
 RUN npm test
 
 
@@ -23,7 +21,7 @@ WORKDIR /app
 
 COPY package*.json ./
 
-RUN npm ci --omit=dev
+RUN npm install --omit=dev
 
 COPY index.js .
 
