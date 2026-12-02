@@ -10,6 +10,15 @@ COPY package*.json ./
 
 RUN npm install
 
+RUN echo "========== CHECKING VULNERABLE DEPENDENCIES =========="
+
+RUN npm ls sigstore --all || true
+
+RUN npm ls tar --all || true
+
+RUN echo "========== DEPENDENCY CHECK COMPLETED =========="
+
+
 COPY . .
 
 RUN echo "========== RUNNING ESLINT =========="
