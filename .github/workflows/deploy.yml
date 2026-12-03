@@ -36,7 +36,6 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-
       # Step 2: Get Application Version
       - name: Get Application Version
         id: version
@@ -44,7 +43,6 @@ jobs:
           VERSION=$(node -p "require('./package.json').version")
           echo "image_tag=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Application Version: $VERSION"
-
 
       # Step 3: Build Docker Image
       - name: Build Docker Image
@@ -64,9 +62,8 @@ jobs:
 
           echo "Docker Image Build Successful!"
 
-
       # ======================================
-      # Step 4: TRIVY DOCKER IMAGE SECURITY SCAN
+      # Step 4: TRIVY SECURITY SCAN
       # ======================================
 
       - name: Trivy Docker Image Security Scan
@@ -77,13 +74,10 @@ jobs:
           image-ref: ${{ secrets.DOCKERHUB_USERNAME }}/node1:${{ github.sha }}
 
           format: table
-
           severity: HIGH,CRITICAL
-
           ignore-unfixed: true
 
           exit-code: '0'
-
 
       # ======================================
       # Step 5: Docker Hub Login
@@ -95,7 +89,6 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-
 
       # ======================================
       # Step 6: Push Docker Images
@@ -113,30 +106,38 @@ jobs:
           echo "Pushing Docker Images..."
 
           docker push "$IMAGE_NAME:$IMAGE_TAG"
-
           docker push "$IMAGE_NAME:$APP_VERSION"
-
           docker push "$IMAGE_NAME:latest"
 
           echo "Docker Images Pushed Successfully!"
 
 
   # ==========================================
-  # JOB 2: DEPLOY ON AWS EC2
+  # JOB 2: MANUAL APPROVAL & EC2 DEPLOYMENT
   # ==========================================
 
   deploy:
 
-    name: Deploy on AWS EC2
+    name: Manual Approval & Deploy on AWS EC2
 
     needs: build-and-push
 
     runs-on: ubuntu-latest
 
+    # ======================================
+    # MANUAL APPROVAL
+    # ======================================
+
+    environment:
+      name: production
+
     steps:
 
-      # Step 1: Deploy Application
-      - name: Deploy Docker Container on EC2
+      # ======================================
+      # STEP 1: DEPLOY WITH AUTOMATIC ROLLBACK
+      # ======================================
+
+      - name: Deploy Docker Container with Automatic Rollback
 
         uses: appleboy/ssh-action@v1.2.0
 
@@ -153,19 +154,47 @@ jobs:
 
           script: |
 
-            echo "Starting EC2 Deployment..."
+            set -eu
 
-            echo "Pulling Docker Image..."
+            NEW_IMAGE="$DOCKERHUB_USERNAME/node1:$IMAGE_TAG"
 
-            sudo docker pull $DOCKERHUB_USERNAME/node1:$IMAGE_TAG
+            echo "======================================"
+            echo "STARTING EC2 DEPLOYMENT"
+            echo "======================================"
+
+            # ======================================
+            # STEP 1: GET PREVIOUS IMAGE
+            # ======================================
+
+            PREVIOUS_IMAGE=$(sudo docker inspect \
+              --format='{{.Config.Image}}' node1 2>/dev/null || true)
+
+            echo "Previous Image: ${PREVIOUS_IMAGE:-NONE}"
+            echo "New Image: $NEW_IMAGE"
 
 
-            echo "Stopping Old Container..."
+            # ======================================
+            # STEP 2: PULL NEW IMAGE
+            # ======================================
+
+            echo "Pulling New Docker Image..."
+
+            sudo docker pull "$NEW_IMAGE"
+
+
+            # ======================================
+            # STEP 3: STOP OLD CONTAINER
+            # ======================================
+
+            echo "Stopping Previous Container..."
 
             sudo docker stop node1 || true
-
             sudo docker rm node1 || true
 
+
+            # ======================================
+            # STEP 4: START NEW CONTAINER
+            # ======================================
 
             echo "Starting New Container..."
 
@@ -173,22 +202,131 @@ jobs:
               --name node1 \
               --restart always \
               -p 80:3000 \
-              $DOCKERHUB_USERNAME/node1:$IMAGE_TAG
+              "$NEW_IMAGE" || true
 
 
-            echo "Waiting for Application..."
+            # ======================================
+            # STEP 5: HEALTH CHECK FUNCTION
+            # ======================================
 
-            sleep 5
+            check_health() {
+
+              echo "Checking Container Health..."
+
+              for i in $(seq 1 30); do
+
+                STATUS=$(sudo docker inspect \
+                  --format='{{.State.Health.Status}}' node1 2>/dev/null || echo missing)
+
+                STATE=$(sudo docker inspect \
+                  --format='{{.State.Status}}' node1 2>/dev/null || echo missing)
+
+                echo "Attempt: $i | Container: $STATE | Health: $STATUS"
+
+                if [ "$STATUS" = "healthy" ]; then
+
+                  if curl --fail --silent http://localhost/health; then
+                    echo "Application Health Check Successful!"
+                    return 0
+                  fi
+
+                fi
+
+                if [ "$STATE" = "exited" ] || [ "$STATE" = "dead" ] || [ "$STATE" = "missing" ]; then
+                  break
+                fi
+
+                sleep 5
+
+              done
+
+              return 1
+            }
 
 
-            echo "Checking Application Health..."
+            # ======================================
+            # STEP 6: CHECK NEW DEPLOYMENT
+            # ======================================
 
-            curl --fail http://localhost/health
+            if check_health; then
+
+              echo "======================================"
+              echo "NEW DEPLOYMENT SUCCESSFUL"
+              echo "======================================"
+
+              sudo docker ps
+
+              exit 0
+
+            fi
 
 
-            echo "Checking Running Container..."
+            # ======================================
+            # STEP 7: NEW DEPLOYMENT FAILED
+            # ======================================
 
-            sudo docker ps
+            echo "======================================"
+            echo "NEW DEPLOYMENT FAILED"
+            echo "STARTING AUTOMATIC ROLLBACK"
+            echo "======================================"
+
+            sudo docker logs node1 || true
+
+            sudo docker rm -f node1 || true
 
 
-            echo "Deployment Successful!"
+            # ======================================
+            # STEP 8: RESTORE PREVIOUS VERSION
+            # ======================================
+
+            if [ -n "$PREVIOUS_IMAGE" ]; then
+
+              echo "Restoring Previous Image..."
+
+              sudo docker pull "$PREVIOUS_IMAGE"
+
+              sudo docker run -d \
+                --name node1 \
+                --restart always \
+                -p 80:3000 \
+                "$PREVIOUS_IMAGE"
+
+
+              # ======================================
+              # STEP 9: VERIFY ROLLBACK
+              # ======================================
+
+              if check_health; then
+
+                echo "======================================"
+                echo "ROLLBACK SUCCESSFUL"
+                echo "PREVIOUS VERSION RESTORED"
+                echo "======================================"
+
+                sudo docker ps
+
+                # Fail the deployment job to report failed release
+                exit 1
+
+              else
+
+                echo "======================================"
+                echo "ROLLBACK FAILED"
+                echo "======================================"
+
+                sudo docker logs node1 || true
+
+                exit 1
+
+              fi
+
+            else
+
+              echo "======================================"
+              echo "ROLLBACK NOT POSSIBLE"
+              echo "NO PREVIOUS IMAGE FOUND"
+              echo "======================================"
+
+              exit 1
+
+            fi
