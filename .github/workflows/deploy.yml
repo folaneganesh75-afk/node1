@@ -1,4 +1,5 @@
-name: Enterprise Node.js Docker EC2 CI/CD
+
+name: Node.js Kubernetes ArgoCD CI/CD
 
 on:
   push:
@@ -10,323 +11,118 @@ on:
 permissions:
   contents: read
 
-# Deployment Concurrency
-concurrency:
-  group: node1-production-deployment
-  cancel-in-progress: false
-
 jobs:
 
-  # ==========================================
-  # JOB 1: TEST, BUILD, TRIVY SCAN & PUSH
-  # ==========================================
+  # ======================================
+  # JOB 1: BUILD AND PUSH DOCKER IMAGE
+  # ======================================
 
   build-and-push:
 
-    name: Test, Build, Trivy Scan & Push
+    name: Build and Push Docker Image
 
     runs-on: ubuntu-latest
 
-    outputs:
-      image_tag: ${{ steps.version.outputs.image_tag }}
-
     steps:
 
-      # Step 1: Checkout Code
+      # STEP 1: Checkout Application Code
+
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      # Step 2: Get Application Version
+      # STEP 2: Get Application Version
+
       - name: Get Application Version
         id: version
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          echo "image_tag=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Application Version: $VERSION"
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_OUTPUT"
 
-      # Step 3: Build Docker Image
-      - name: Build Docker Image
-        env:
-          IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/node1
-          IMAGE_TAG: ${{ github.sha }}
-          APP_VERSION: ${{ steps.version.outputs.image_tag }}
+      # STEP 3: Docker Hub Login
 
-        run: |
-          echo "Building Docker Image..."
-
-          docker build \
-            -t "$IMAGE_NAME:$IMAGE_TAG" \
-            -t "$IMAGE_NAME:$APP_VERSION" \
-            -t "$IMAGE_NAME:latest" \
-            .
-
-          echo "Docker Image Build Successful!"
-
-      # ======================================
-      # Step 4: TRIVY SECURITY SCAN
-      # ======================================
-
-      - name: Trivy Docker Image Security Scan
-        uses: aquasecurity/trivy-action@v0.36.0
-
-        with:
-          scan-type: image
-          image-ref: ${{ secrets.DOCKERHUB_USERNAME }}/node1:${{ github.sha }}
-
-          format: table
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-
-          exit-code: '0'
-
-      # ======================================
-      # Step 5: Docker Hub Login
-      # ======================================
-
-      - name: Login to Docker Hub
+      - name: Docker Hub Login
         uses: docker/login-action@v3
-
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # ======================================
-      # Step 6: Push Docker Images
-      # ======================================
+      # STEP 4: Build Docker Image
 
-      - name: Push Docker Image to Docker Hub
-
+      - name: Build Docker Image
         env:
           IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/node1
           IMAGE_TAG: ${{ github.sha }}
-          APP_VERSION: ${{ steps.version.outputs.image_tag }}
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
 
         run: |
+          docker build \
+            -t "$IMAGE_NAME:$IMAGE_TAG" \
+            -t "$IMAGE_NAME:$APP_VERSION" \
+            .
 
-          echo "Pushing Docker Images..."
+      # STEP 5: Push Docker Image
 
+      - name: Push Docker Image
+        env:
+          IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/node1
+          IMAGE_TAG: ${{ github.sha }}
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
+
+        run: |
           docker push "$IMAGE_NAME:$IMAGE_TAG"
           docker push "$IMAGE_NAME:$APP_VERSION"
-          docker push "$IMAGE_NAME:latest"
 
-          echo "Docker Images Pushed Successfully!"
+  # ======================================
+  # JOB 2: UPDATE KUBERNETES MANIFEST
+  # ======================================
 
+  update-manifest:
 
-  # ==========================================
-  # JOB 2: MANUAL APPROVAL & EC2 DEPLOYMENT
-  # ==========================================
-
-  deploy:
-
-    name: Manual Approval & Deploy on AWS EC2
+    name: Update Kubernetes Deployment Manifest
 
     needs: build-and-push
 
     runs-on: ubuntu-latest
 
-    # ======================================
-    # MANUAL APPROVAL
-    # ======================================
-
-    environment:
-      name: production
-
     steps:
 
-      # ======================================
-      # STEP 1: DEPLOY WITH AUTOMATIC ROLLBACK
-      # ======================================
+      # STEP 1: Checkout ArgoCD Repository
 
-      - name: Deploy Docker Container with Automatic Rollback
-
-        uses: appleboy/ssh-action@v1.2.0
-
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          IMAGE_TAG: ${{ github.sha }}
-
+      - name: Checkout ArgoCD Repository
+        uses: actions/checkout@v4
         with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USERNAME }}
-          key: ${{ secrets.EC2_SSH_KEY }}
+          repository: folaneganesh75-afk/node1-argo
+          ref: main
+          token: ${{ secrets.ARGOCD_REPO_TOKEN }}
+          path: manifests
 
-          envs: DOCKERHUB_USERNAME,IMAGE_TAG
+      # STEP 2: Update Docker Image Tag
 
-          script: |
+      - name: Update Deployment Image
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/node1:${{ github.sha }}
 
-            set -eu
+        run: |
+          sed -i "s|image: .*|image: $IMAGE|" \
+            manifests/k8s/deployment.yml
 
-            NEW_IMAGE="$DOCKERHUB_USERNAME/node1:$IMAGE_TAG"
+      # STEP 3: Commit and Push Changes
 
-            echo "======================================"
-            echo "STARTING EC2 DEPLOYMENT"
-            echo "======================================"
+      - name: Commit and Push Manifest
+        run: |
 
-            # ======================================
-            # STEP 1: GET PREVIOUS IMAGE
-            # ======================================
+          cd manifests
 
-            PREVIOUS_IMAGE=$(sudo docker inspect \
-              --format='{{.Config.Image}}' node1 2>/dev/null || true)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-            echo "Previous Image: ${PREVIOUS_IMAGE:-NONE}"
-            echo "New Image: $NEW_IMAGE"
+          git add k8s/deployment.yml
 
+          if git diff --cached --quiet; then
+            echo "No manifest changes detected"
+            exit 0
+          fi
 
-            # ======================================
-            # STEP 2: PULL NEW IMAGE
-            # ======================================
+          git commit -m "Update node1 image to ${{ github.sha }}"
 
-            echo "Pulling New Docker Image..."
-
-            sudo docker pull "$NEW_IMAGE"
-
-
-            # ======================================
-            # STEP 3: STOP OLD CONTAINER
-            # ======================================
-
-            echo "Stopping Previous Container..."
-
-            sudo docker stop node1 || true
-            sudo docker rm node1 || true
-
-
-            # ======================================
-            # STEP 4: START NEW CONTAINER
-            # ======================================
-
-            echo "Starting New Container..."
-
-            sudo docker run -d \
-              --name node1 \
-              --restart always \
-              -p 80:3000 \
-              "$NEW_IMAGE" || true
-
-
-            # ======================================
-            # STEP 5: HEALTH CHECK FUNCTION
-            # ======================================
-
-            check_health() {
-
-              echo "Checking Container Health..."
-
-              for i in $(seq 1 30); do
-
-                STATUS=$(sudo docker inspect \
-                  --format='{{.State.Health.Status}}' node1 2>/dev/null || echo missing)
-
-                STATE=$(sudo docker inspect \
-                  --format='{{.State.Status}}' node1 2>/dev/null || echo missing)
-
-                echo "Attempt: $i | Container: $STATE | Health: $STATUS"
-
-                if [ "$STATUS" = "healthy" ]; then
-
-                  if curl --fail --silent http://localhost/health; then
-                    echo "Application Health Check Successful!"
-                    return 0
-                  fi
-
-                fi
-
-                if [ "$STATE" = "exited" ] || [ "$STATE" = "dead" ] || [ "$STATE" = "missing" ]; then
-                  break
-                fi
-
-                sleep 5
-
-              done
-
-              return 1
-            }
-
-
-            # ======================================
-            # STEP 6: CHECK NEW DEPLOYMENT
-            # ======================================
-
-            if check_health; then
-
-              echo "======================================"
-              echo "NEW DEPLOYMENT SUCCESSFUL"
-              echo "======================================"
-
-              sudo docker ps
-
-              exit 0
-
-            fi
-
-
-            # ======================================
-            # STEP 7: NEW DEPLOYMENT FAILED
-            # ======================================
-
-            echo "======================================"
-            echo "NEW DEPLOYMENT FAILED"
-            echo "STARTING AUTOMATIC ROLLBACK"
-            echo "======================================"
-
-            sudo docker logs node1 || true
-
-            sudo docker rm -f node1 || true
-
-
-            # ======================================
-            # STEP 8: RESTORE PREVIOUS VERSION
-            # ======================================
-
-            if [ -n "$PREVIOUS_IMAGE" ]; then
-
-              echo "Restoring Previous Image..."
-
-              sudo docker pull "$PREVIOUS_IMAGE"
-
-              sudo docker run -d \
-                --name node1 \
-                --restart always \
-                -p 80:3000 \
-                "$PREVIOUS_IMAGE"
-
-
-              # ======================================
-              # STEP 9: VERIFY ROLLBACK
-              # ======================================
-
-              if check_health; then
-
-                echo "======================================"
-                echo "ROLLBACK SUCCESSFUL"
-                echo "PREVIOUS VERSION RESTORED"
-                echo "======================================"
-
-                sudo docker ps
-
-                # Fail the deployment job to report failed release
-                exit 1
-
-              else
-
-                echo "======================================"
-                echo "ROLLBACK FAILED"
-                echo "======================================"
-
-                sudo docker logs node1 || true
-
-                exit 1
-
-              fi
-
-            else
-
-              echo "======================================"
-              echo "ROLLBACK NOT POSSIBLE"
-              echo "NO PREVIOUS IMAGE FOUND"
-              echo "======================================"
-
-              exit 1
-
-            fi
+          git push origin main
