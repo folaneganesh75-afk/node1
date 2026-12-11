@@ -1,0 +1,147 @@
+```yaml
+name: Node.js Kubernetes ArgoCD Helm CI/CD
+
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  # ======================================
+  # JOB 1: BUILD AND PUSH DOCKER IMAGE
+  # ======================================
+
+  build-and-push:
+
+    name: Build and Push Docker Image
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # STEP 1: Checkout Application Code
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      # STEP 2: Get Application Version
+
+      - name: Get Application Version
+        id: version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # STEP 3: Docker Hub Login
+
+      - name: Docker Hub Login
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # STEP 4: Build Docker Image
+
+      - name: Build Docker Image
+        env:
+          IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/node1
+          IMAGE_TAG: ${{ github.sha }}
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
+
+        run: |
+          docker build \
+            -t "$IMAGE_NAME:$IMAGE_TAG" \
+            -t "$IMAGE_NAME:$APP_VERSION" \
+            .
+
+      # STEP 5: Push Docker Image
+
+      - name: Push Docker Image
+        env:
+          IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/node1
+          IMAGE_TAG: ${{ github.sha }}
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
+
+        run: |
+          docker push "$IMAGE_NAME:$IMAGE_TAG"
+          docker push "$IMAGE_NAME:$APP_VERSION"
+
+
+  # ======================================
+  # JOB 2: UPDATE HELM VALUES
+  # ======================================
+
+  update-helm:
+
+    name: Update Helm Chart Image Tag
+
+    needs: build-and-push
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # STEP 1: Checkout Helm Repository
+
+      - name: Checkout Helm Repository
+        uses: actions/checkout@v4
+        with:
+          repository: folaneganesh75-afk/node1-argo-helm
+          ref: main
+          token: ${{ secrets.ARGOCD_HELM_REPO_TOKEN }}
+          path: helm-repo
+
+      # STEP 2: Update Helm Image Tag
+
+      - name: Update Helm Values
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+
+        run: |
+
+          cd helm-repo
+
+          sed -i "s|^  tag: .*|  tag: \"$IMAGE_TAG\"|" values.yaml
+
+          echo "Updated Helm image tag:"
+          grep -A 3 '^image:' values.yaml
+
+      # STEP 3: Validate Helm Chart
+
+      - name: Validate Helm Chart
+        run: |
+
+          helm lint helm-repo
+
+          helm template node1 helm-repo
+
+      # STEP 4: Commit and Push Helm Changes
+
+      - name: Commit and Push Helm Repository
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+
+        run: |
+
+          cd helm-repo
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add values.yaml
+
+          if git diff --cached --quiet; then
+            echo "No Helm changes detected"
+            exit 0
+          fi
+
+          git commit -m "Update Node1 Helm image to $IMAGE_TAG"
+
+          git push origin main
+```
