@@ -1,4 +1,3 @@
-```yaml
 name: Node.js Kubernetes ArgoCD Helm CI/CD
 
 on:
@@ -144,4 +143,3 @@ jobs:
           git commit -m "Update Node1 Helm image to $IMAGE_TAG"
 
           git push origin main
-```
