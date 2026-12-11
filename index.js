@@ -17,7 +17,7 @@ const app = express();
 const port = process.env.PORT || 3000;
 
 app.get('/', (req, res) => {
-    res.send('<h1> Hello Argo Cd Done </h1>');
+    res.send('<h1> Hello Argo Cd Done with HELM</h1>');
 });
 
 app.get('/health', (req, res) => {
